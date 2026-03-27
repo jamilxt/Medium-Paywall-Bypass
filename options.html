@@ -85,7 +85,17 @@
     <div class="help-text">Include the trailing slash.</div>
   </div>
 
-  <div class="setting-group">
+  <div class="setting-group" id="triggerGroup">
+    <label for="bypassTrigger">Bypass Trigger</label>
+    <select id="bypassTrigger">
+      <option value="manual">Manual (Floating Button)</option>
+      <option value="auto_article">Auto (On Article Page)</option>
+      <option value="auto_everywhere">Auto (Everywhere / Homepage)</option>
+    </select>
+    <div class="help-text">When should the bypass occur?</div>
+  </div>
+
+  <div class="setting-group" id="posGroup">
     <label for="buttonPosition">Button Position</label>
     <select id="buttonPosition">
       <option value="bottom_center">Bottom Center</option>
@@ -97,10 +107,10 @@
     <div class="help-text">Where should the "Read Full Article" button appear?</div>
   </div>
 
-  <div class="setting-group">
-    <label for="openBehavior">Open Behavior</label>
-    <select id="openBehavior">
-      <option value="current_tab">Current Tab (Replace)</option>
+  <div class="setting-group" id="dstGroup">
+    <label for="openDestination">Open Destination</label>
+    <select id="openDestination">
+      <option value="current">Current Tab (Replace)</option>
       <option value="new_tab">New Tab</option>
       <option value="side_panel">Split View (Side Panel)</option>
     </select>

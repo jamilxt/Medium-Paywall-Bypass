@@ -2,89 +2,154 @@
   // Prevent adding multiple buttons if script runs twice
   if (document.getElementById('freedium-bypass-btn')) return;
 
-  // Create the button element
-  const btn = document.createElement('button');
-  btn.id = 'freedium-bypass-btn';
-  btn.className = 'freedium-floating-btn';
-  btn.innerText = 'Read Full Article';
-
-  // Attach click listener
-  btn.addEventListener('click', () => {
-    // Default settings fallback
-    const DEFAULT_MIRROR_URL = "https://freedium-mirror.cfd/";
-    const DEFAULT_OPEN_BEHAVIOR = "current_tab";
-
-    chrome.storage.sync.get(
-      { bypassMirrorUrl: DEFAULT_MIRROR_URL, openBehavior: DEFAULT_OPEN_BEHAVIOR },
-      (items) => {
-        let mirrorUrl = items.bypassMirrorUrl;
-        if (!mirrorUrl.endsWith('/')) {
-          mirrorUrl += '/';
-        }
-
-        const bypassedUrl = mirrorUrl + window.location.href;
-
-        if (items.openBehavior === "new_tab") {
-          window.open(bypassedUrl, '_blank');
-        } else if (items.openBehavior === "side_panel") {
-          chrome.runtime.sendMessage({ action: "open_side_panel", url: bypassedUrl });
-        } else {
-          // "current_tab"
-          window.location.href = bypassedUrl;
-        }
-      }
-    );
-  });
-
-  // Apply position based on settings before appending
-  chrome.storage.sync.get({ buttonPosition: "bottom_center" }, (items) => {
-    btn.classList.add(`pos-${items.buttonPosition.replace('_', '-')}`);
-    document.body.appendChild(btn);
-  });
-
-  // --- Premium Article Detection ---
-
-  // Function to check if the paywall badge exists
-  const isPremiumArticle = () => {
-    // Medium uses an SVG star with fill="#FFC017" and the text "Member-only story"
-    // We do a simple text search inside the body as a robust fallback.
-    const bodyText = document.body.innerText || "";
-    return bodyText.includes("Member-only story");
+  // Store settings locally for synchronous access
+  let currentSettings = { 
+    bypassMirrorUrl: "https://freedium-mirror.cfd/", 
+    bypassTrigger: "manual", 
+    openDestination: "current",
+    buttonPosition: "bottom_center" 
   };
 
-  // Function to show the button if premium
-  const checkAndShowButton = () => {
-    if (isPremiumArticle()) {
-      btn.classList.add('freedium-show');
-      return true; // Found it
+  const isArticleUrl = (urlStr) => {
+    try {
+      const u = new URL(urlStr);
+      if (u.pathname.split('/').length < 2 || u.pathname === '/') return false;
+      if (u.pathname.includes('/p/')) return true;
+      if (u.pathname.match(/-[a-z0-9]{7,16}\/?(\?.*)?$/i)) return true;
+      return false;
+    } catch(e) { return false; }
+  };
+
+  const triggerBypass = (url) => {
+    let mirrorUrl = currentSettings.bypassMirrorUrl;
+    if (!mirrorUrl.endsWith('/')) mirrorUrl += '/';
+    const bypassedUrl = mirrorUrl + url;
+
+    // For Auto-bypass, we always stay in the current tab to avoid loops/confusion.
+    // Manual clicks respect the destination setting.
+    if (currentSettings.bypassTrigger === "manual" && currentSettings.openDestination === "new_tab") {
+      window.open(bypassedUrl, '_blank');
+    } else if (currentSettings.bypassTrigger === "manual" && currentSettings.openDestination === "side_panel") {
+      chrome.runtime.sendMessage({ action: "open_side_panel", url: bypassedUrl });
+    } else {
+      // current or auto-bypass mode
+      window.location.replace(bypassedUrl);
     }
-    return false;
   };
 
-  // Initial check
-  if (!checkAndShowButton()) {
-    // If not found immediately, set up an observer (Medium is an SPA, content loads dynamically)
-    const observer = new MutationObserver((mutations) => {
-      if (checkAndShowButton()) {
-        // Once we find it and show the button, we can stop observing to save performance
-        observer.disconnect();
-      }
-    });
+  const init = () => {
+    // 1. Intercept clicks (Everywhere mode)
+    document.addEventListener('click', (e) => {
+      if (currentSettings.bypassTrigger !== "auto_everywhere") return;
 
-    // Start observing the document body for injected nodes
+      const link = e.target.closest('a');
+      if (!link || !link.href || !link.href.startsWith('http')) return;
+      if (!isArticleUrl(link.href)) return;
+
+      let parent = link.parentElement;
+      let isPremiumCard = false;
+      for (let i = 0; i < 12 && parent; i++) {
+          if (parent.tagName === 'BODY' || parent.tagName === 'NAV') break;
+          const indicators = parent.querySelectorAll('svg, p, span, div');
+          for (let node of indicators) {
+              const aria = node.getAttribute('aria-label') || "";
+              const text = node.innerText || "";
+              const html = node.outerHTML ? node.outerHTML.toLowerCase() : "";
+              if (aria.toLowerCase().includes('star') || aria.toLowerCase().includes('member-only') || text.includes('Member-only') || html.includes('#ffc017')) {
+                  isPremiumCard = true;
+                  break;
+              }
+          }
+          if (isPremiumCard) break;
+          if (parent.tagName === 'ARTICLE') break;
+          parent = parent.parentElement;
+      }
+
+      if (isPremiumCard) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerBypass(link.href);
+      }
+    }, true);
+
+    // 2. Add floating button
+    const btn = document.createElement('button');
+    btn.id = 'freedium-bypass-btn';
+    btn.className = 'freedium-floating-btn';
+    btn.innerText = 'Read Full Article';
+    btn.addEventListener('click', () => triggerBypass(window.location.href));
+    btn.classList.add(`pos-${currentSettings.buttonPosition.replace('_', '-')}`);
+    document.body.appendChild(btn);
+
+    // 3. Status Check & Auto-Redirect
+    const isPremiumArticle = () => {
+      if (!isArticleUrl(window.location.href)) return false;
+      const bodyText = document.body.innerText || "";
+      return (
+        bodyText.includes("Member-only story") || 
+        document.querySelector('svg[aria-label="Star"]') !== null ||
+        document.querySelector('meta[property="al:ios:url"][content*="medium://p/"]') !== null
+      );
+    };
+
+    const checkAndShowButton = () => {
+      const isPremium = isPremiumArticle();
+      if (isPremium) {
+        if (currentSettings.bypassTrigger === "auto_article" || currentSettings.bypassTrigger === "auto_everywhere") {
+          triggerBypass(window.location.href);
+        } else {
+          btn.classList.add('freedium-show');
+        }
+        return true;
+      } else {
+        btn.classList.remove('freedium-show');
+      }
+      return false;
+    };
+
+    checkAndShowButton();
+    const observer = new MutationObserver(() => checkAndShowButton());
     observer.observe(document.body, { childList: true, subtree: true });
 
-    // Handle SPA navigation (user clicks a link to another article without full reload)
     let lastUrl = location.href;
-    new MutationObserver(() => {
-      const url = location.href;
-      if (url !== lastUrl) {
-        lastUrl = url;
-        btn.classList.remove('freedium-show'); // Hide button
-        observer.observe(document.body, { childList: true, subtree: true }); // Restart search
-        checkAndShowButton(); // Quick check
+    setInterval(() => {
+        if (location.href !== lastUrl) {
+            lastUrl = location.href;
+            checkAndShowButton();
+        }
+    }, 500);
+  };
+
+  // Load settings then init
+  chrome.storage.sync.get(currentSettings, (items) => {
+    currentSettings = items;
+    // Map old settings if they exist (for smooth transition)
+    if (items.openBehavior) {
+       if (items.openBehavior === "direct_redirect_all") currentSettings.bypassTrigger = "auto_everywhere";
+       else if (items.openBehavior === "direct_redirect_detail") currentSettings.bypassTrigger = "auto_article";
+       else if (items.openBehavior === "new_tab") currentSettings.openDestination = "new_tab";
+       else if (items.openBehavior === "side_panel") currentSettings.openDestination = "side_panel";
+    }
+    init();
+  });
+  
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync') {
+      if (changes.bypassMirrorUrl) currentSettings.bypassMirrorUrl = changes.bypassMirrorUrl.newValue;
+      if (changes.bypassTrigger) currentSettings.bypassTrigger = changes.bypassTrigger.newValue;
+      if (changes.openDestination) currentSettings.openDestination = changes.openDestination.newValue;
+      if (changes.buttonPosition) currentSettings.buttonPosition = changes.buttonPosition.newValue;
+      
+      // Update button position class if it changed
+      const btn = document.getElementById('freedium-bypass-btn');
+      if (btn && (changes.buttonPosition || changes.bypassTrigger)) {
+          btn.className = 'freedium-floating-btn'; // reset
+          btn.classList.add(`pos-${currentSettings.buttonPosition.replace('_', '-')}`);
+          if (currentSettings.bypassTrigger === 'manual' && isPremiumArticle()) {
+              btn.classList.add('freedium-show');
+          }
       }
-    }).observe(document, { subtree: true, childList: true });
-  }
+    }
+  });
 
 })();
